@@ -1,0 +1,66 @@
+# config/defaults.yaml — 出厂默认值，只读，勿手动编辑
+wechat:
+  window_titles: ["微信", "WeChat", "Weixin"]
+  process_names: ["Weixin.exe", "WeChat.exe"]
+  launch_command: "weixin"
+
+vision:
+  template_default_threshold: 0.70
+  template_fallback_threshold: 0.55
+  template_thresholds:
+    search_box: 0.65
+    chat_opened: 0.70
+  hsv_green_contact:
+    lower: [40, 100, 100]
+    upper: [85, 255, 255]
+    min_area: 1000
+    max_area: 12000
+    min_aspect: 0.7
+    max_aspect: 1.4
+    y_min_ratio: 0.05
+    y_max_ratio: 0.85
+    click_offset_ratio: 0.78
+  hsv_login_button:
+    lower: [30, 80, 80]
+    upper: [90, 255, 255]
+    min_area: 2000
+    max_area: 30000
+    min_aspect: 1.8
+    max_aspect: 8.0
+    screen_region: "upper_two_thirds"
+
+timing:
+  default_timeout: 10.0
+  poll_interval: 0.2
+  click_speed: "normal"       # slow→1.0s, normal→0.5s, fast→0.2s
+  post_paste_delay: 1.0
+  launch_wait: 6.0
+  bring_front_delay: 0.3
+
+display:
+  reference_resolution:
+    width: 1089
+    height: 764
+  dpi_scale: 1.0
+
+chat_input:
+  click_y_ratio: 0.9
+
+recovery:
+  max_retries: 3
+  backoff_base: 1.5
+  auto_close_popups: true
+
+ime:
+  toggle_method: "shift"      # shift / ctrl_space / none
+
+logging:
+  enabled: true
+  log_dir: "./logs"
+  console_level: "INFO"
+  file_level: "DEBUG"
+  max_log_files: 10
+
+debug:
+  save_screenshots: false
+  screenshot_dir: "./debug_screenshots"

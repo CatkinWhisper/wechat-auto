@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["wechat", "vision", "timing", "display", "chat_input", "recovery", "ime", "logging"],
+  "properties": {
+    "wechat": {
+      "type": "object",
+      "required": ["window_titles", "process_names"],
+      "properties": {
+        "window_titles": {"type": "array", "items": {"type": "string"}},
+        "process_names": {"type": "array", "items": {"type": "string"}},
+        "launch_command": {"type": "string"}
+      }
+    }
+  }
+}
