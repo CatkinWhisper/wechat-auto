@@ -18,8 +18,9 @@ def ensure_ready(
     # 1. 确保微信在运行
     if not window.is_wechat_running():
         logger.log_step("ensure_ready", "INFO", "WeChat not running, launching...")
-        if not window.launch_wechat():
-            logger.log_step("ensure_ready", "FAIL", "failed to launch WeChat")
+        launched, launch_error = window.launch_wechat()
+        if not launched:
+            logger.log_step("ensure_ready", "FAIL", f"failed to launch WeChat: {launch_error}")
             return False
         logger.log_step("ensure_ready", "OK", "WeChat launched")
 

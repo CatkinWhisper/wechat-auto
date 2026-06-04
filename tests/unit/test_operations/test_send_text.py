@@ -48,7 +48,7 @@ class TestSendText:
     def test_ensure_ready_fails(self, mock_deps):
         vision, input_sys, window, config, logger = mock_deps
         window.is_wechat_running.return_value = False
-        window.launch_wechat.return_value = False
+        window.launch_wechat.return_value = (False, "test error")
 
         result = send_text(vision, input_sys, window, config, logger, "张三", "你好")
 

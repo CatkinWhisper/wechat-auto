@@ -34,7 +34,7 @@ class TestEnsureReady:
     def test_not_running_cant_launch(self, mock_deps):
         vision, input_sys, window, config, logger = mock_deps
         window.is_wechat_running.return_value = False
-        window.launch_wechat.return_value = False
+        window.launch_wechat.return_value = (False, "test error")
         assert ensure_ready(vision, input_sys, window, config, logger) is False
 
     def test_chat_state_recovery(self, mock_deps):

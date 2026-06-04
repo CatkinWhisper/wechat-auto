@@ -138,11 +138,40 @@ class Win32WindowSystem:
         except Exception:
             return False
 
-    def launch_wechat(self) -> bool:
+    def launch_wechat(self) -> tuple[bool, str]:
+        """启动微信。先尝试配置的 launch_command，再尝试备用路径列表。
+
+        Returns:
+            (success, error_message) — error_message is "" on success.
+        """
         cmd = self._config.get("wechat", "launch_command")
+        paths = self._config.get("wechat", "launch_paths")
+        launch_wait = self._config.get("timing", "launch_wait")
+
+        # 尝试启动命令
         try:
-            subprocess.Popen(["cmd", "/c", "start", "", cmd], shell=True)
-            time.sleep(self._config.get("timing", "launch_wait"))
-            return self.is_wechat_running()
-        except Exception:
-            return False
+            subprocess.Popen(["cmd", "/c", "start", "", cmd])
+            time.sleep(launch_wait)
+            if self.is_wechat_running():
+                return True, ""
+        except FileNotFoundError:
+            pass  # cmd not found by PATH
+        except Exception as e:
+            pass  # other unexpected error
+
+        # 回退：尝试备用路径
+        last_error = f"'{cmd}' not found and no fallback path worked"
+        for path in paths:
+            if not path or not path.strip():
+                continue
+            try:
+                subprocess.Popen(["cmd", "/c", "start", "", path])
+                time.sleep(launch_wait)
+                if self.is_wechat_running():
+                    return True, ""
+            except FileNotFoundError:
+                last_error = f"'{path}' not found"
+            except Exception as e:
+                last_error = f"failed to launch '{path}': {e}"
+
+        return False, last_error

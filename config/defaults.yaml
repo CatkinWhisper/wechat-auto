@@ -3,6 +3,10 @@ wechat:
   window_titles: ["微信", "WeChat", "Weixin"]
   process_names: ["Weixin.exe", "WeChat.exe"]
   launch_command: "weixin"
+  launch_paths:
+    - "C:\\Program Files\\Tencent\\WeChat\\WeChat.exe"
+    - "C:\\Program Files (x86)\\Tencent\\WeChat\\WeChat.exe"
+    - "D:\\fox\\Tencent\\WeChat\\File\\Weixin\\Weixin.exe"
 
 vision:
   template_default_threshold: 0.70
