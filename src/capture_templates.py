@@ -33,12 +33,23 @@ import time
 import pyautogui
 import numpy as np
 import cv2
-import win32gui
-import win32con
-import ctypes
 
 SCRIPT_DIR = Path(os.path.dirname(os.path.abspath(__file__))).parent
 TEMPLATES_DIR = SCRIPT_DIR / "templates"
+
+# Ensure project root is on sys.path so 'from src import bootstrap' works
+# both when run via `python -c "import src.capture_templates"` and when run
+# directly with `python src/capture_templates.py`.
+_src_dir = str(SCRIPT_DIR)
+if _src_dir not in sys.path:
+    sys.path.insert(0, _src_dir)
+
+def _get_window_system():
+    """Get a Win32WindowSystem instance for window management operations."""
+    from src import bootstrap
+    config = bootstrap.create_config()
+    return bootstrap.create_window(config)
+
 
 TEMPLATE_DEFS = {
     "search_box": {
@@ -66,53 +77,10 @@ TEMPLATE_DEFS = {
 }
 
 
-def find_wechat_hwnd():
-    """Find WeChat main window.
-    Tries Chinese (微信), English (WeChat), and alternate (Weixin) titles."""
-    hwnds = []
-    wechat_titles = {"微信", "WeChat", "Weixin"}
-
-    def cb(hwnd, hwnds):
-        if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) in wechat_titles:
-            hwnds.append(hwnd)
-        return True
-
-    win32gui.EnumWindows(cb, hwnds)
-    # EnumWindows enumerates topmost-first; return the topmost
-    return hwnds[0] if hwnds else None
-
-
-def bring_wechat_front(hwnd):
-    """Bring WeChat to foreground using AttachThreadInput for reliability."""
-    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-    foreground_hwnd = win32gui.GetForegroundWindow()
-    if foreground_hwnd != hwnd:
-        try:
-            cur_thread = ctypes.windll.kernel32.GetCurrentThreadId()
-            fg_thread = ctypes.windll.user32.GetWindowThreadProcessId(foreground_hwnd, 0)
-            if fg_thread != cur_thread:
-                ctypes.windll.user32.AttachThreadInput(cur_thread, fg_thread, True)
-                win32gui.SetForegroundWindow(hwnd)
-                ctypes.windll.user32.AttachThreadInput(cur_thread, fg_thread, False)
-            else:
-                win32gui.SetForegroundWindow(hwnd)
-        except Exception:
-            win32gui.SetForegroundWindow(hwnd)
-    else:
-        win32gui.SetForegroundWindow(hwnd)
-    time.sleep(0.5)
-
-
-def get_wechat_rect(hwnd):
-    """Get window rect."""
-    rect = win32gui.GetWindowRect(hwnd)
-    return rect  # (left, top, right, bottom)
-
-
 def capture_wechat_screenshot(hwnd):
     """Screenshot the WeChat window."""
-    left, top, right, bottom = get_wechat_rect(hwnd)
-    w, h = right - left, bottom - top
+    ws = _get_window_system()
+    left, top, w, h = ws.get_window_rect(hwnd)
     img = pyautogui.screenshot(region=(left, top, w, h))
     return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR), (w, h)
 
@@ -176,7 +144,8 @@ def test_match(template_path, name, hwnd):
 
 def list_templates():
     """List available and missing templates for current resolution."""
-    hwnd = find_wechat_hwnd()
+    ws = _get_window_system()
+    hwnd = ws.find_wechat_window()
     if hwnd is None:
         print("[ERROR] WeChat window not found. Please open WeChat first.")
         return
@@ -239,7 +208,8 @@ def capture_template(name, hwnd):
     input("准备好了按回车开始截图...")
 
     # Bring WeChat to front and screenshot
-    bring_wechat_front(hwnd)
+    ws = _get_window_system()
+    ws.bring_to_front(hwnd)
     time.sleep(0.3)
 
     screen, (win_w, win_h) = capture_wechat_screenshot(hwnd)
@@ -297,7 +267,8 @@ def interactive_mode():
     print("  WeChat Template Capture Tool")
     print("=" * 60)
 
-    hwnd = find_wechat_hwnd()
+    ws = _get_window_system()
+    hwnd = ws.find_wechat_window()
     if hwnd is None:
         print("\n[ERROR] WeChat window not found.")
         print("Please open WeChat first, then re-run this tool.")
@@ -344,7 +315,8 @@ def main():
             print("Usage: python capture_templates.py capture <template_name>")
             print(f"Available: {', '.join(TEMPLATE_DEFS.keys())}")
             return
-        hwnd = find_wechat_hwnd()
+        ws = _get_window_system()
+        hwnd = ws.find_wechat_window()
         if hwnd is None:
             print("[ERROR] WeChat window not found")
             return
