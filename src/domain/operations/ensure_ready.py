@@ -52,24 +52,20 @@ def ensure_ready(
             return True  # 搜索框在聊天窗口中也可用
 
         if state == WeChatState.LOGIN:
-            login_cfg = config.get_section("vision").get("hsv_login_button", {})
-            regions = vision.find_by_hsv(
-                login_cfg.get("lower"), login_cfg.get("upper"), {
-                    "min_area": login_cfg.get("min_area", 2000),
-                    "max_area": login_cfg.get("max_area", 30000),
-                    "min_aspect": login_cfg.get("min_aspect", 1.8),
-                    "max_aspect": login_cfg.get("max_aspect", 8.0),
-                }
-            )
-            if regions:
-                logger.log_step("ensure_ready", "INFO", "clicking login button...")
-                input_sys.click(regions[0].cx, regions[0].cy)
-                pos, _ = vision.wait_for("search_box", timeout=config.get("timing", "default_timeout"))
-                if pos is not None:
-                    logger.log_step("ensure_ready", "OK", "login successful")
-                    return True
-                logger.log_step("ensure_ready", "FAIL", "login may have failed")
-            return False
+            regions = vision.find_login_button()
+            if not regions:
+                logger.log_step("ensure_ready", "WARN", f"Login button not detected on attempt {attempt+1}")
+                time.sleep(1.0)
+                continue
+            logger.log_step("ensure_ready", "INFO", "clicking login button...")
+            input_sys.click(regions[0].cx, regions[0].cy)
+            pos, _ = vision.wait_for("search_box", timeout=config.get("timing", "default_timeout"))
+            if pos is not None:
+                logger.log_step("ensure_ready", "OK", "login successful")
+                return True
+            logger.log_step("ensure_ready", "WARN", f"Login attempt {attempt+1} failed, retrying...")
+            time.sleep(2.0)
+            continue
 
         if state == WeChatState.UNKNOWN:
             input_sys.press_key("esc")  # 尝试关闭可能的弹窗

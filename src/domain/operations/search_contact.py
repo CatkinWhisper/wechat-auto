@@ -20,8 +20,6 @@ def search_contact(
         return False
 
     input_sys.click(*search_pos)
-    input_sys.press_key("shift")  # 尝试关闭 IME
-    time.sleep(0.1)
 
     # 2. 粘贴联系人名字
     input_sys.paste_text(contact)
@@ -32,18 +30,7 @@ def search_contact(
 
     # 3. 尝试绿色图标检测
     green_cfg = config.get_section("vision").get("hsv_green_contact", {})
-    regions = vision.find_by_hsv(
-        green_cfg.get("lower", [40, 100, 100]),
-        green_cfg.get("upper", [85, 255, 255]),
-        {
-            "min_area": green_cfg.get("min_area", 1000),
-            "max_area": green_cfg.get("max_area", 12000),
-            "min_aspect": green_cfg.get("min_aspect", 0.7),
-            "max_aspect": green_cfg.get("max_aspect", 1.4),
-            "y_min_ratio": green_cfg.get("y_min_ratio", 0.05),
-            "y_max_ratio": green_cfg.get("y_max_ratio", 0.85),
-        }
-    )
+    regions = vision.find_green_contact_icon()
 
     if regions:
         r = regions[0]

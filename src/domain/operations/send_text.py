@@ -38,8 +38,11 @@ def send_text(
     try:
         hwnd = window.find_wechat_window()
         rect = window.get_window_rect(hwnd) if hwnd else None
-        if rect:
-            input_sys.click_chat_input_area(rect)
+        if rect is None:
+            logger.log_step("send_text", "FAIL", "WeChat window lost")
+            steps.append(StepRecord(name="send_message", status="fail", duration_ms=(time.monotonic()-t3)*1000))
+            return ActionResult(success=False, message="WeChat window not found", steps=steps, error_code="E_WINDOW_LOST")
+        input_sys.click_chat_input_area(rect)
 
         toggle_method = config.get("ime", "toggle_method")
         if toggle_method == "shift":

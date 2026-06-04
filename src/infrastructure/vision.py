@@ -183,6 +183,40 @@ class OpenCVVisionSystem:
         )
         return results
 
+    def find_login_button(self) -> list:
+        """检测微信登录按钮（绿色按钮 HSV）。"""
+        login_cfg = self._config.get_section("vision").get("hsv_login_button", {})
+        constraints = {
+            "min_area": login_cfg.get("min_area", 2000),
+            "max_area": login_cfg.get("max_area", 30000),
+            "min_aspect": login_cfg.get("min_aspect", 1.8),
+            "max_aspect": login_cfg.get("max_aspect", 8.0),
+        }
+        screen_region = login_cfg.get("screen_region")
+        if screen_region == "upper_two_thirds":
+            constraints["y_max_ratio"] = 0.66
+        return self.find_by_hsv(
+            login_cfg.get("lower", [30, 80, 80]),
+            login_cfg.get("upper", [90, 255, 255]),
+            constraints,
+        )
+
+    def find_green_contact_icon(self) -> list:
+        """检测联系人绿色在线图标（HSV）。"""
+        green_cfg = self._config.get_section("vision").get("hsv_green_contact", {})
+        return self.find_by_hsv(
+            green_cfg.get("lower", [40, 100, 100]),
+            green_cfg.get("upper", [85, 255, 255]),
+            {
+                "min_area": green_cfg.get("min_area", 1000),
+                "max_area": green_cfg.get("max_area", 12000),
+                "min_aspect": green_cfg.get("min_aspect", 0.7),
+                "max_aspect": green_cfg.get("max_aspect", 1.4),
+                "y_min_ratio": green_cfg.get("y_min_ratio", 0.05),
+                "y_max_ratio": green_cfg.get("y_max_ratio", 0.85),
+            },
+        )
+
     # === 轮询 ===
 
     def wait_for(
@@ -243,13 +277,7 @@ class OpenCVVisionSystem:
         if search_pos is not None:
             return WeChatState.MAIN
 
-        login_cfg = self._config.get_section("vision").get("hsv_login_button", {})
-        regions = self.find_by_hsv(login_cfg.get("lower"), login_cfg.get("upper"), {
-            "min_area": login_cfg.get("min_area", 2000),
-            "max_area": login_cfg.get("max_area", 30000),
-            "min_aspect": login_cfg.get("min_aspect", 1.8),
-            "max_aspect": login_cfg.get("max_aspect", 8.0),
-        })
+        regions = self.find_login_button()
         if regions:
             return WeChatState.LOGIN
 
