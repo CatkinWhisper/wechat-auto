@@ -28,6 +28,7 @@ class JsonConfigProvider:
     def __init__(self, profile_path: str | None = None):
         root = _get_project_root()
         self._root = root
+        self._profile_path = profile_path
         self._defaults_path = root / "config" / "defaults.yaml"
         self._schema_path = root / "config" / "schema.json"
 
@@ -72,7 +73,8 @@ class JsonConfigProvider:
 
     def _apply_translations(self) -> None:
         speed = self._data.get("timing", {}).get("click_speed", "normal")
-        self._data.setdefault("timing", {})["post_click_delay"] = self.CLICK_SPEED_MAP.get(speed, 0.5)
+        if 'post_click_delay' not in self._data.get('timing', {}):
+            self._data.setdefault("timing", {})["post_click_delay"] = self.CLICK_SPEED_MAP.get(speed, 0.5)
 
     @staticmethod
     def _deep_merge(base: dict, override: dict) -> None:
@@ -120,4 +122,4 @@ class JsonConfigProvider:
             return [f"Schema validation failed: {e}"]
 
     def reload(self) -> None:
-        self.__init__()
+        self.__init__(profile_path=self._profile_path)

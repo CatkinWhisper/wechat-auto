@@ -5,6 +5,7 @@ from src.infrastructure.logging import StepLoggerAdapter
 from src.infrastructure.window import Win32WindowSystem
 from src.infrastructure.vision import OpenCVVisionSystem
 from src.infrastructure.input import PyAutoGUIInputSystem
+from dataclasses import dataclass
 
 
 def enable_dpi_awareness() -> None:
@@ -43,3 +44,23 @@ def create_vision(
 def create_input(config: IConfigProvider) -> IInputSystem:
     """创建输入系统。"""
     return PyAutoGUIInputSystem(config)
+
+
+@dataclass
+class AppDeps:
+    """所有已装配的系统依赖。"""
+    config: IConfigProvider
+    logger: ILogger
+    window: IWindowSystem
+    vision: IVisionSystem
+    input: IInputSystem
+
+
+def make_deps(profile: str | None = None) -> AppDeps:
+    """一站式装配：创建并连接所有依赖。"""
+    config = create_config(profile)
+    logger = create_logger(config)
+    window = create_window(config)
+    vision = create_vision(config, window, logger)
+    input_sys = create_input(config)
+    return AppDeps(config=config, logger=logger, window=window, vision=vision, input=input_sys)
