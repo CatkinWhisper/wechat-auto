@@ -25,6 +25,9 @@ logs/
 # Debug
 debug_screenshots/
 
+# Backup files
+*.bak
+
 # OS
 .DS_Store
 Thumbs.db
