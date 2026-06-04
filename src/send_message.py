@@ -154,3 +154,22 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# === New Architecture v2 API (共存，不破坏旧代码) ===
+
+def send_message_v2(contact: str, message: str, profile: str | None = None) -> bool:
+    """使用新架构发送消息。与现有 send_message() 并行，不破坏旧代码。"""
+    from src import bootstrap
+    from src.domain.operations.send_text import send_text
+
+    bootstrap.enable_dpi_awareness()
+    config = bootstrap.create_config(profile)
+    logger = bootstrap.create_logger(config)
+    window = bootstrap.create_window(config)
+    vision = bootstrap.create_vision(config, window, logger)
+    input_sys = bootstrap.create_input(config)
+
+    result = send_text(vision, input_sys, window, config, logger, contact, message)
+    logger.close()
+    return result.success

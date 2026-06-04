@@ -125,3 +125,37 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# === New Architecture v2 API (共存，不破坏旧代码) ===
+
+def send_file_v2(filepath: str, contact: str, profile: str | None = None) -> bool:
+    """使用新架构发送文件。与现有 send_file() 并行。"""
+    from src import bootstrap
+    from src.domain.operations.ensure_ready import ensure_ready
+    from src.domain.operations.search_contact import search_contact
+
+    bootstrap.enable_dpi_awareness()
+    config = bootstrap.create_config(profile)
+    logger = bootstrap.create_logger(config)
+    window = bootstrap.create_window(config)
+    vision = bootstrap.create_vision(config, window, logger)
+    input_sys = bootstrap.create_input(config)
+
+    try:
+        if not ensure_ready(vision, input_sys, window, config, logger):
+            logger.close()
+            return False
+        if not search_contact(vision, input_sys, config, logger, contact):
+            logger.close()
+            return False
+        input_sys.paste_file(filepath)
+        input_sys.hotkey("ctrl", "v")
+        input_sys.press_key("enter")
+        logger.log_step("send_file", "OK", f"sent {filepath} to {contact}")
+        logger.close()
+        return True
+    except Exception as e:
+        logger.log_step("send_file", "FAIL", str(e))
+        logger.close()
+        return False
