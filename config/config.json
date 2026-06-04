@@ -1,0 +1,41 @@
+{
+    "wechat": {
+        "window_title": "微信",
+        "process_name": "Weixin.exe",
+        "launch_command": "weixin"
+    },
+    "matching": {
+        "default_threshold": 0.7,
+        "green_button_threshold": 0.6,
+        "scale_fallback_threshold": 0.65,
+        "_reference_resolution_comment": "采集 base 模板时的 WeChat 窗口尺寸（不是屏幕分辨率！）。用于缩放回退匹配。如果重新采集了 base 模板，需要更新此值。",
+        "reference_resolution": { "width": 1089, "height": 764 }
+    },
+    "timing": {
+        "poll_interval": 0.2,
+        "max_wait_seconds": 10,
+        "post_click_delay": 0.5,
+        "post_paste_delay": 1.0,
+        "launch_wait_seconds": 6
+    },
+    "green_button": {
+        "hsv_lower": [40, 100, 100],
+        "hsv_upper": [85, 255, 255],
+        "min_area": 2000,
+        "max_area": 30000,
+        "min_aspect_ratio": 1.8,
+        "max_aspect_ratio": 8.0,
+        "screen_region": "upper_two_thirds"
+    },
+    "debug": {
+        "save_screenshots": false,
+        "screenshot_dir": "./debug_screenshots"
+    },
+    "logging": {
+        "enabled": true,
+        "log_dir": "./logs",
+        "console_level": "INFO",
+        "file_level": "DEBUG",
+        "max_log_files": 10
+    }
+}

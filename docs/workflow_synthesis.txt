@@ -1,0 +1,990 @@
+# 统一架构设计：WeChat 桌面自动化平台
+
+---
+
+### 1. 核心设计决策
+
+**决策一：分层架构，5 个接口（而非 12+ 个）**
+
+方案 B 的整洁架构方向正确，但 12 个细粒度接口（IWindowManager 6 方法、IProcessManager 3 方法、IClipboardService 3 方法……）对 950 行的代码库来说过度分解。原则：接口存在的唯一理由是**独立替换和独立测试**。如果你永远不会单独 mock `IClipboardService` 而不 mock `IInputSimulator`，那它们不应该分成两个接口。
+
+最终合并为 5 个接口：
+- `IVisionSystem`（截图 + 模板匹配 + HSV 检测 + 状态检测 + 轮询等待）
+- `IInputSystem`（鼠标点击/移动 + 键盘 + 剪贴板粘贴文本/文件）
+- `IWindowSystem`（窗口查找/聚焦/矩形 + 进程检测/启动）—— 注：此接口合并了纯 Sensor（find_window, is_running, get_rect）和纯 Effector（bring_to_front, launch），形式上违反 Sensor/Effector 分离。权衡理由：窗口操作总是成对出现（find 之后立即 bring_to_front），分离反而增加调用方的样板代码。这是有意的工程取舍，不是疏忽。
+- `IConfigProvider`（分层配置加载 + Schema 校验）
+- `ILogger`（结构化日志 + 失败截图 + 步骤追踪）—— 新增。现有 `StepLogger`（340 行）是仅次于 engine.py 的第二大模块，不能作为无接口的实现细节处理。日志是 AI Agent 理解操作状态的唯一通道，也是非程序员用户排查问题的依据。
+
+**决策二：CLI + 库核心；GUI 是薄封装；REST 暂不做**
+
+方案 A 正确识别了受众张力（非程序员 vs AI Agent），但将其框定为三选一。正确答案：先建 Python 库核心（方案 B 的 Option B），CLI 和 AI Agent 都可以直接调用。GUI 配置向导是 Phase 2 的事，作为薄封装调用同一核心。REST 守护进程在有人明确要求"从另一台设备远程触发微信操作"之前不做——这是方案 A 审查中最犀利的判断，三个审查者一致同意。
+
+**决策三：Sensor/Effector 分离，但不用 YAML DAG 引擎**
+
+方案 C 的 Sensor（观察，无副作用）/Effector（执行，有副作用）分离是三份方案中最出色的领域抽象。传感器天然幂等、可安全重试，执行器边界清晰。这是核心架构概念，应保留。
+
+但 YAML DAG 执行引擎（解析→验证→拓扑排序→执行→字符串模板解析）是框架构建者陷阱。当前阶段没有非程序员写自动化流程的需求——他们连 80 行 YAML 都不会写，他们用的是 GUI 向导。AI Agent 写 Python 比写 YAML 更好。编排用纯 Python 函数。当 10 个以上手写操作后出现明显的代码重复模式时，再评估是否需要 DSL。在此之前，YAML 食谱是在解决问题之前先造工具。
+
+4 个 combinator 中真正有用的是 `sequence`（顺序执行）和 `condition`（分支）。`race` 语义（"并发跑两个子节点，返回先成功的"）对单鼠标桌面操作无物理意义——实际实现就是顺序回退。`parallel` 同理。`try_catch` 对 UI 操作的语义不当——如果 `click(search_box)` 因模板未找到而失败，你几乎无法"catch 并恢复"，因为不知道窗口 UI 处于什么状态。
+
+**决策四：配置文件三层合并 + Schema 校验 + 面向非程序员的翻译层**
+
+方案 B 的配置系统（`defaults.yaml → profiles/*.json → 环境变量 → CLI --override`）直接解决了 HANDOFF.md 记录的 #1 痛点（跨 PC 兼容性）。Schema 校验消除"写错 key 名程序静默跑错"的问题。保留这些。
+
+但方案 C 审查指出的问题必须正视：非程序员无法编辑 `hsv_lower: [40, 100, 100]`、`min_aspect_ratio: 1.8`。配置系统分两层：内部层（开发者/程序使用精确值）和面向用户层（GUI 向导自动生成，用户只看到 `"click_speed": "normal"` 这样的自然语言选项，内部映射为技术值）。GUI 向导（Phase 2）必须承担"自动检测→生成 profile→用户一键确认"的职责。
+
+**决策五：渐进式迁移，不重写**
+
+方案 C 建议的迁移路径（现有 `WeChatEngine` 方法 → 独立模块，引擎逐步收缩）是唯一务实的路径。Phase 1 提取核心操作到 `src/domain/operations/` 目录，每个操作是一个独立 Python 模块，通过依赖注入接收接口。现有的 `capture_templates.py` 重构为使用新接口而非直接复制窗口查找逻辑。不搞大爆炸式重写。
+
+---
+
+### 2. 目录结构
+
+```
+wechat-auto-scripts-dev/
+├── src/
+│   ├── domain/
+│   │   ├── __init__.py
+│   │   ├── interfaces.py              # IVisionSystem, IInputSystem, IWindowSystem, IConfigProvider, ILogger
+│   │   ├── models.py                  # ActionResult, WeChatState, DetectRegion, StepRecord
+│   │   ├── exceptions.py              # WeChatAutomationError 异常层次
+│   │   └── operations/
+│   │       ├── __init__.py
+│   │       ├── ensure_ready.py        # 微信就绪检查与自动恢复
+│   │       ├── search_contact.py      # 搜索并打开联系人会话
+│   │       ├── send_text.py           # 发送文字消息
+│   │       ├── send_file.py           # 发送文件
+│   │       └── detect_state.py        # 界面状态检测（main/chat/login/unknown）
+│   │
+│   ├── infrastructure/
+│   │   ├── __init__.py
+│   │   ├── vision.py                  # OpenCVVisionSystem: 模板匹配 + HSV + 截图 + 轮询
+│   │   ├── input.py                   # PyAutoGUIInputSystem: 鼠标 + 键盘 + 剪贴板
+│   │   ├── window.py                  # Win32WindowSystem: 窗口 + 进程管理
+│   │   ├── config.py                  # JsonConfigProvider: 分层加载 + Schema 校验
+│   │   └── logging.py                 # StepLoggerAdapter: 基于现有 StepLogger 实现 ILogger
+│   │
+│   ├── presentation/
+│   │   ├── __init__.py
+│   │   ├── cli.py                     # Click CLI 入口（send-text, send-file, detect, wizard, doctor）
+│   │   └── gui/
+│   │       ├── __init__.py
+│   │       └── wizard.py              # Tkinter 配置向导（Phase 2）
+│   │
+│   ├── bootstrap.py                   # 组合根：装配所有适配器，注入操作
+│   └── tools/
+│       ├── capture_templates.py       # 交互式模板采集工具（重构后用接口）
+│       └── health_check.py            # 模板健康检查（Phase 2）
+│
+├── config/
+│   ├── schema.json                    # JSON Schema：所有合法配置 key 和类型
+│   ├── defaults.yaml                  # 出厂默认值（只读，不可编辑）
+│   └── profiles/
+│       ├── dev-1089x764.json          # 开发机配置
+│       └── laptop-1920x1080.json      # 示例：笔记本配置
+│
+├── templates/
+│   ├── base/                          # 参考分辨率模板（1089x764）
+│   │   ├── search_box.png
+│   │   ├── chat_opened.png
+│   │   ├── green_contact_icon.png
+│   │   ├── attachment_icon.png
+│   │   └── ...
+│   ├── 1920x1080/                     # 特定分辨率覆盖
+│   └── registry.json                  # 模板索引：name → hash, wechat_version, resolution
+│
+├── tests/
+│   ├── unit/
+│   │   ├── test_operations/
+│   │   │   ├── test_send_text.py      # mock 全部接口，验证编排逻辑
+│   │   │   └── test_ensure_ready.py       # 验证就绪检查的状态转换逻辑
+│   │   └── test_infrastructure/
+│   │       ├── test_vision.py         # 用录制截图测试模板匹配
+│   │       └── test_config.py
+│   ├── integration/
+│   │   └── test_send_text_live.py     # 真实微信端到端（手动触发）
+│   └── fixtures/
+│       ├── screenshots/               # 录制的测试用截图
+│       └── templates/                 # 测试模板图片
+│
+├── logs/                              # 运行时日志（gitignored）
+├── requirements.txt
+└── README.md
+```
+
+---
+
+### 3. 模块设计
+
+#### 3.1 `src/domain/interfaces.py` — 协议定义（约 110 行）
+
+**职责**：定义所有核心接口（`typing.Protocol`），不含任何实现或第三方库 import。
+
+```python
+from typing import Protocol
+
+class IVisionSystem(Protocol):
+    """屏幕捕获 + 图像识别。纯 Sensor：所有方法幂等、无副作用。"""
+    def screenshot_wechat_window(self, window_rect: tuple[int,int,int,int]) -> "np.ndarray": ...
+    def screenshot_full_screen(self) -> "np.ndarray": ...
+    def find_template(self, name: str, threshold: float = 0.7) -> tuple[tuple[int,int]|None, float]: ...
+    def find_by_hsv(self, hsv_lower, hsv_upper, constraints: dict) -> list["DetectRegion"]: ...
+    def template_exists(self, name: str) -> bool: ...
+    def wait_for(self, name: str, timeout: float, interval: float = 0.2) -> tuple[tuple[int,int]|None, float]: ...
+    def wait_for_any(self, names: list[str], timeout: float, interval: float = 0.2) -> tuple[str|None, tuple[int,int]|None, float]: ...
+    def wait_until_gone(self, name: str, timeout: float) -> bool: ...
+    def detect_state(self) -> "WeChatState": ...
+
+class IInputSystem(Protocol):
+    """输入模拟。纯 Effector：所有操作产生副作用，不返回值（或仅返回成功/失败）。"""
+    def click(self, x: int, y: int, button: str = "left") -> None: ...
+    def double_click(self, x: int, y: int) -> None: ...
+    def move_to(self, x: int, y: int, duration: float = 0.1) -> None: ...
+    def press_key(self, key: str) -> None: ...
+    def hotkey(self, *keys: str) -> None: ...
+    def paste_text(self, text: str) -> None: ...
+    def paste_file(self, filepath: str) -> None: ...
+    def click_chat_input_area(self, window_rect: tuple[int,int,int,int]) -> None: ...
+
+class IWindowSystem(Protocol):
+    """窗口 + 进程管理。合并了 Sensor/Effector 操作（有意取舍，见决策一）。
+
+    bring_to_front 的实现要求（必须在 docstring 中明确，因为接口签名无法承载）：
+    必须实现三层回退策略——AllowSetForegroundWindow(ASFW_ANY=2)
+    → AttachThreadInput（如果前台线程不同）→ BringWindowToTop + SetWindowPos 兜底。
+    仅调用 SetForegroundWindow 的实现会被 Code Review 拒绝。
+    """
+    def find_wechat_window(self) -> int | None: ...
+    def bring_to_front(self, hwnd: int) -> bool: ...
+    def get_window_rect(self, hwnd: int) -> tuple[int,int,int,int] | None: ...
+    def is_wechat_running(self) -> bool: ...
+    def launch_wechat(self) -> bool: ...
+    def get_wechat_version(self) -> str | None: ...
+
+class IConfigProvider(Protocol):
+    """配置访问。"""
+    def get(self, *keys: str) -> "Any": ...
+    def get_section(self, section: str) -> dict: ...
+    def validate(self) -> list[str]: ...
+    def reload(self) -> None: ...
+
+class ILogger(Protocol):
+    """结构化诊断日志。横切关注点，被所有模块使用。
+    基于现有 StepLogger（340 行）的接口抽象。
+    线程安全由实现保证，接口不体现。
+    """
+    def log_step(self, step_name: str, status: str, details: str = "") -> None: ...
+    def log_screenshot(self, name: str, image: "np.ndarray") -> None: ...
+    def log_config_snapshot(self) -> None: ...
+    def get_summary(self) -> dict[str, int]: ...
+    def close(self) -> None: ...
+```
+
+**依赖**：仅依赖 `src/domain/models.py`（`WeChatState`, `DetectRegion` 类型）。`np.ndarray` 使用字符串引用避免强制导入 numpy。
+
+---
+
+#### 3.2 `src/domain/models.py` — 值对象（约 40 行）
+
+**职责**：不可变数据类，跨所有层使用。
+
+```python
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from pathlib import Path
+
+class WeChatState(Enum):
+    MAIN = auto()      # 主界面（搜索框可见）
+    CHAT = auto()      # 聊天界面（chat_opened 可见）
+    LOGIN = auto()     # 登录页（绿色登录按钮可见）
+    UNKNOWN = auto()   # 无法确定
+
+@dataclass(frozen=True)
+class DetectRegion:
+    x: int; y: int; width: int; height: int
+    confidence: float
+    label: str = ""
+
+    @property
+    def cx(self) -> int: return self.x + self.width // 2
+    @property
+    def cy(self) -> int: return self.y + self.height // 2
+
+@dataclass
+class StepRecord:
+    name: str
+    status: str          # "ok" | "fail" | "skip"
+    duration_ms: float
+    details: str = ""
+    screenshot_path: Path | None = None
+
+@dataclass
+class ActionResult:
+    success: bool
+    message: str
+    steps: list[StepRecord] = field(default_factory=list)
+    error_code: str | None = None
+```
+
+**依赖**：无外部依赖。
+
+---
+
+#### 3.3 `src/domain/exceptions.py` — 异常层次（约 40 行）
+
+**职责**：结构化错误类型，AI Agent 可以基于类型做决策。
+
+```
+WeChatAutomationError (base)
+├── WeChatNotRunningError
+├── WeChatWindowNotFoundError
+├── WeChatNotLoggedInError
+├── UIDetectionFailedError
+│   ├── SearchBoxNotFoundError
+│   ├── ChatOpenedNotFoundError
+│   └── GreenButtonNotFoundError
+└── ConfigError
+```
+
+---
+
+#### 3.4 `src/domain/operations/send_text.py` — 发送文字消息（约 60 行）
+
+**职责**：编排"发文字消息"的完整流程。不 import pyautogui/cv2/win32——全部通过注入的接口操作。
+
+**对外接口**：
+```python
+def send_text(
+    vision: IVisionSystem,
+    input: IInputSystem,
+    window: IWindowSystem,
+    config: IConfigProvider,
+    logger: ILogger,
+    contact: str,
+    message: str,
+) -> ActionResult:
+```
+
+**内部流程**：
+1. 调用 `ensure_ready(vision, input, window, config, logger)` 确保微信在主页
+2. 调用 `search_contact(vision, input, config, logger, contact)` 打开联系人会话
+3. 调用 `input.click_chat_input_area(rect)` 点击输入区域 → 尝试关闭输入法 → 粘贴消息内容 → Enter 发送
+4. 收集 `StepRecord` 列表，返回 `ActionResult(success=True, ...)`
+
+**依赖**：`interfaces.py`, `models.py`, `exceptions.py`, `ensure_ready.py`, `search_contact.py`。
+
+---
+
+#### 3.5 `src/domain/operations/ensure_ready.py` — 微信就绪检查（约 80 行）
+
+**职责**：确保微信处于可操作状态（主界面）。处理进程启动、窗口聚焦、登录态检测、异常状态恢复到主页。
+
+**对外接口**：
+```python
+def ensure_ready(
+    vision: IVisionSystem,
+    input: IInputSystem,
+    window: IWindowSystem,
+    config: IConfigProvider,
+    logger: ILogger,
+) -> bool:
+```
+
+**内部流程**（每步通过 `logger.log_step` 记录状态变化）：
+1. `window.is_wechat_running()` → 未运行 → `logger.log_step("ensure_ready", "INFO", "launching WeChat")` → `window.launch_wechat()` → 等待窗口出现
+2. `window.find_wechat_window()` → `window.bring_to_front(hwnd)`
+3. `vision.detect_state()` 返回当前状态：
+   - `MAIN` → `logger.log_step("ensure_ready", "OK", "state=MAIN")` → 返回 True
+   - `CHAT` → 点击搜索框返回主界面 → `logger.log_step("ensure_ready", "OK", "recovered from CHAT")` → 返回 True
+   - `LOGIN` → 检测绿色按钮 → 点击 → 等待 `search_box` 出现 → `logger.log_step("ensure_ready", "OK", "login completed")` → 返回 True
+   - `UNKNOWN` → 尝试按 Esc 关闭可能的弹窗 → 重新检测 → 仍 unknown 则 `logger.log_step("ensure_ready", "FAIL", "unknown state")` → 返回 False
+4. 任何异常 → `logger.log_step("ensure_ready", "FAIL", str(e))` → 返回 False
+
+---
+
+#### 3.6 `src/domain/operations/search_contact.py` — 搜索联系人（约 50 行）
+
+**职责**：搜索联系人并打开会话窗口。
+
+**对外接口**：
+```python
+def search_contact(
+    vision: IVisionSystem,
+    input: IInputSystem,
+    config: IConfigProvider,
+    logger: ILogger,
+    contact: str,
+) -> bool:
+```
+
+**内部流程**（每步通过 `logger.log_step` 记录）：
+1. `vision.wait_for("search_box")` → `input.click(pos)` 点击搜索框
+2. `input.hotkey("ctrl", "a")` 全选清空旧搜索词 → `input.paste_text(contact)` → `input.hotkey("ctrl", "v")` 粘贴
+3. `vision.find_by_hsv(green_hsv, contact_icon_constraints)` 检测绿色联系人图标
+4. 找到 → 点击图标右侧区域打开会话 → `logger.log_step("search_contact", "OK", "method=green_icon")`
+5. 未找到 → `input.press_key("down")` → `input.press_key("enter")` → `logger.log_step("search_contact", "INFO", "method=DOWN+Enter fallback")`
+6. **（两个分支统一执行）** `vision.wait_for("chat_opened", timeout=3)` 确认会话已打开：
+   - 成功 → `return True`
+   - 超时 → `logger.log_step("search_contact", "FAIL", "chat_opened not detected")` → `return False`
+
+**失败处理**：返回 `False` 由上层（send_text 等）决定是否重试。上层可选择抛出 `ChatOpenedNotFoundError` 或降级处理。
+
+---
+
+#### 3.7 `src/domain/operations/detect_state.py` — 界面状态检测（约 30 行）
+
+**职责**：薄包装 `vision.detect_state()`，附加弹窗检测和日志记录。不包含模板匹配实现——纯编排。
+
+**对外接口**：
+```python
+def detect_wechat_state(
+    vision: IVisionSystem,
+    window: IWindowSystem,
+    logger: ILogger,
+) -> WeChatState:
+```
+
+**内部流程**：
+1. `window.bring_to_front(hwnd)` 确保微信在前台
+2. `vision.detect_state()` 获取当前状态
+3. `logger.log_step("detect_state", "OK", f"state={state.name}")`
+4. 如果是 `UNKNOWN`，尝试 `vision.wait_for("search_box", timeout=2)` 和 `vision.find_by_hsv(...)` 做二次确认
+5. 返回最终状态枚举
+
+---
+
+#### 3.8 `src/infrastructure/vision.py` — OpenCV 视觉系统（约 300 行）
+
+**职责**：实现 `IVisionSystem`。封装所有 OpenCV/pyautogui 调用。
+
+**关键实现细节**：
+- 模板加载：按 `templates/{resolution}/` → `templates/base/` 优先级查找，支持 scale fallback
+- `detect_state()`：多模板分类器。优先级链：search_box 找到 → MAIN；没找到但 chat_opened 找到 → CHAT；都没找到但绿色登录按钮存在 → LOGIN；全无 → UNKNOWN
+- 弹窗检测：扩展 `detect_state()` 增加常见弹窗模板（版本更新提示、安全提醒），检测到弹窗的返回值携带弹窗类型信息，上层决定是否自动关闭
+- 每次模板匹配记录置信度到日志，支持后续健康检查差分分析
+- `wait_for` 使用 `cv2.matchTemplate` 轮询循环 + scale fallback
+
+**依赖**：`cv2`, `numpy`, `pyautogui`（仅截图），`src/domain/interfaces.py`, `src/domain/models.py`。
+
+---
+
+#### 3.9 `src/infrastructure/input.py` — 输入系统（约 150 行）
+
+**职责**：实现 `IInputSystem`。封装所有 pyautogui/win32clipboard 调用。
+
+**关键实现细节**：
+- `paste_text(text)`：组合 `win32clipboard.OpenClipboard()` → `EmptyClipboard()` → `SetClipboardData(CF_UNICODETEXT, text)` → `CloseClipboard()`。失败重试 3 次（剪贴板被锁），指数退避
+- `paste_file(filepath)`：同上但用 `CF_HDROP` 格式，需要构造 `DROPFILES` 结构体
+- IME 处理：`press_key("shift")` 作为默认 IME 切换尝试，用户可在配置中选择 `shift` / `ctrl_space` / `none`。文档明确标注此操作不保证可靠，优先使用粘贴方式输入文本
+- 所有点击操作执行后 `time.sleep(post_click_delay)`
+
+**依赖**：`pyautogui`, `win32clipboard`, `ctypes`, `src/domain/interfaces.py`。
+
+---
+
+#### 3.10 `src/infrastructure/window.py` — 窗口系统（约 200 行）
+
+**职责**：实现 `IWindowSystem`。封装所有 win32gui/psutil 调用。
+
+**关键实现细节**：
+- `find_wechat_window()`：按配置的 `window_titles` 列表依次尝试 `win32gui.FindWindow(None, title)`
+- `bring_to_front(hwnd)`：三层策略——`AllowSetForegroundWindow(2)` → `AttachThreadInput`（如果前台线程不同）→ `BringWindowToTop` 兜底
+- `get_wechat_version()`：读取 WeChat.exe 的 `VS_FIXEDFILEINFO` 获取文件版本号，记录到日志
+- `is_wechat_running()`：`psutil.process_iter()` 按 `process_names` 列表匹配
+- `launch_wechat()`：`subprocess.Popen(launch_command)` → 等待窗口出现（最多 `launch_wait` 秒）
+
+**依赖**：`win32gui`, `win32process`, `win32con`, `psutil`, `subprocess`, `src/domain/interfaces.py`。
+
+---
+
+#### 3.11 `src/infrastructure/config.py` — 配置系统（约 150 行）
+
+**职责**：实现 `IConfigProvider`。分层加载 + Schema 校验 + 人性化翻译。
+
+**加载优先级（低到高）**：
+```
+defaults.yaml → profiles/{active}.json → 环境变量 WECHAT_* → CLI --override
+```
+
+**关键实现细节**：
+- 启动时用 `jsonschema.Draft7Validator` 校验合并后的完整配置。错误信息示例：`[CONFIG] /vision/template_default_threshold: expected number, got "0.7" (string)`
+- `get(*keys)` 方法用点分隔路径：`config.get("vision", "template_default_threshold")`，不存在时抛出 `KeyError`（宁可崩溃也不静默返回 None）
+- 内置翻译表：`click_speed: "slow"|"normal"|"fast"` → 内部映射为 `post_click_delay: 1.0|0.5|0.2`
+- `${ENV:VAR}` 语法在加载时解析，用于敏感值（如 API token）不写入配置文件
+
+**依赖**：`jsonschema`, `yaml` (PyYAML), `json`, `os`, `copy` (deep merge)。
+
+---
+
+#### 3.12 `src/infrastructure/logging.py` — 日志系统（约 100 行适配器 + 复用 340 行现有 StepLogger）
+
+**职责**：实现 `ILogger`。封装现有的 `StepLogger` 类，提供统一的结构化日志接口。
+
+**设计决策**：不从头重写 `StepLogger`（340 行，已经稳定运行），而是写一个薄适配器。新的 `logging.py` 模块将现有的 `StepLogger` 包装为 `ILogger` 实现，保持线程安全、日志轮转、6 级状态标记（STEP/OK/FAIL/WARN/INFO/DBUG）等所有现有特性。
+
+**关键实现细节**：
+- `StepLoggerAdapter` 类实现 `ILogger`，内部委托给现有 `StepLogger`
+- 日志文件路径：开发模式写 `./logs/`；PyInstaller 部署模式写 `%LOCALAPPDATA%/WeChatAuto/logs/`（避免 Program Files 写权限问题）
+- `close()` 必须在程序退出前调用（写结束标记、flush），已在现有 `StepLogger.__del__` 中有安全网
+- `log_screenshot(name, image)` 失败不抛异常——日志系统永远不 crash 主流程
+
+**依赖**：`src/logger.py`（现有 StepLogger），`src/domain/interfaces.py`。
+
+---
+
+#### 3.13 `src/bootstrap.py` — 组合根（约 100 行）
+
+**职责**：唯一知道所有具体实现类的地方。创建适配器实例并注入到操作函数中。CLI 和 GUI 都从 bootstrap 获取装配好的对象，不直接构造适配器。
+
+```python
+def create_logger(config: IConfigProvider) -> ILogger: ...
+def create_config(profile: str | None = None) -> IConfigProvider: ...
+def create_vision(config: IConfigProvider, logger: ILogger) -> IVisionSystem: ...
+def create_input(config: IConfigProvider) -> IInputSystem: ...
+def create_window(config: IConfigProvider) -> IWindowSystem: ...
+
+def enable_dpi_awareness() -> None:
+    """在进程启动早期调用。设置 Per-Monitor DPI Awareness V2，
+    避免 Windows 对非 DPI-aware 进程的坐标虚拟化导致点击错位。
+    必须在任何 pyautogui/win32gui 调用之前执行。
+    """
+```
+
+**关键实现细节**：
+- `enable_dpi_awareness()` 调用 `ctypes.windll.shcore.SetProcessDpiAwareness(2)`（HANDOFF.md 建议 #5）
+- 创建顺序：Config → Logger → Vision → Input → Window。前三者有严格依赖（Vision 需要 Logger，Logger 需要 Config）；后三者互不依赖，顺序任意
+
+**依赖**：所有 infrastructure 模块 + domain interfaces。
+
+---
+
+#### 3.14 `src/presentation/cli.py` — CLI 入口（约 100 行）
+
+**职责**：Click 命令行。每个命令：加载配置 → 通过 bootstrap 创建适配器 → 调用操作函数 → 打印结果。
+
+```bash
+python -m src.presentation.cli send-text "张三" "你好会议改到3点"
+python -m src.presentation.cli send-file "文件传输助手" "D:\report.pdf"
+python -m src.presentation.cli detect-state
+python -m src.presentation.cli wizard              # 启动 GUI 配置向导
+python -m src.presentation.cli doctor              # 模板健康检查
+```
+
+---
+
+### 4. 核心数据流：从 CLI 输入到消息发送完成
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  CLI                                                               │
+│  $ python -m src.presentation.cli send-text "张三" "你好会议改到3点" │
+└────────────────────────────────┬────────────────────────────────────┘
+                                 ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  cli.py: send_text_command(contact="张三", message="你好会议改到3点") │
+│                                                                     │
+│  config = bootstrap.create_config(profile=None)  # 1. 加载配置      │
+│  logger = bootstrap.create_logger(config)        # 2. 初始化日志     │
+│  vision = bootstrap.create_vision(config, logger) # 3. 视觉系统     │
+│  input  = bootstrap.create_input(config)          # 4. 输入系统     │
+│  window = bootstrap.create_window(config)         # 5. 窗口系统     │
+│                                                                     │
+│  result = send_text(vision, input, window, config, logger,           │
+│                     contact, message)                                │
+└────────────────────────────────┬────────────────────────────────────┘
+                                 ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  send_text() — domain/operations/send_text.py                       │
+│                                                                     │
+│  步骤 1: ensure_ready(vision, input, window, config, logger)          │
+│    ├─ window.is_wechat_running() → True                              │
+│    ├─ hwnd = window.find_wechat_window() → 0x12345                   │
+│    ├─ window.bring_to_front(0x12345) → True                          │
+│    ├─ state = vision.detect_state()                                  │
+│    │   ├─ vision.find_template("search_box") → ((420,80), 0.94)      │
+│    │   └─ return WeChatState.MAIN                                    │
+│    └─ return True                                                    │
+│                                                                     │
+│  步骤 2: search_contact(vision, input, config, logger, "张三")        │
+│    ├─ (pos, conf) = vision.wait_for("search_box", timeout=10)        │
+│    │   └─ 轮询: screenshot → matchTemplate → 置信度 > 0.7            │
+│    │   └─ 每 0.2s 检查一次                                           │
+│    │   └─ 第 3 次轮询: ((420,80), 0.93) → 返回                      │
+│    ├─ input.click(420, 80)                                           │
+│    │   └─ pyautogui.moveTo(420, 80, 0.1) → click() → sleep(0.5)     │
+│    ├─ input.hotkey("ctrl", "a")  # 全选清空                          │
+│    ├─ input.paste_text("张三")                                        │
+│    │   └─ OpenClipboard → EmptyClipboard → SetClipboardData(CF_UNICODETEXT) → Close  │
+│    ├─ input.hotkey("ctrl", "v")                                      │
+│    ├─ regions = vision.find_by_hsv(                                  │
+│    │     hsv_lower=[40,100,100], hsv_upper=[85,255,255],             │
+│    │     constraints={"min_area": 1000, "max_area": 12000}           │
+│    │   )                                                             │
+│    │   └─ 截图 WeChat 窗口区域 → cvtColor BGR→HSV → inRange →        │
+│    │      findContours → 面积/宽高比过滤                              │
+│    │   └─ 返回 [DetectRegion(x=300, y=200, w=80, h=50, conf=0.95)]  │
+│    ├─ [green_icon found]                                             │
+│    │   → input.click(300 + 80 + 62, 225)  # icon右侧78%处           │
+│    │   → 实际坐标: (442, 225)                                        │
+│    ├─ [green_icon NOT found — 备选策略]                              │
+│    │   → input.press_key("down") → input.press_key("enter")          │
+│    ├─ (pos2, conf2) = vision.wait_for("chat_opened", timeout=3)      │
+│    │   └─ 返回 ((0,0), 0.91) — 模板在窗口左上角找到                 │
+│    └─ return True                                                    │
+│                                                                     │
+│  步骤 3: 输入并发送消息                                              │
+│    ├─ input.click(input_x, input_y)  # 点击输入区域                  │
+│    ├─ input.press_key("shift")  # 尝试关闭输入法                     │
+│    ├─ input.paste_text("你好会议改到3点")                              │
+│    ├─ input.hotkey("ctrl", "v")                                      │
+│    ├─ time.sleep(config.post_paste_delay)  # 1.0s                    │
+│    ├─ input.press_key("enter")  # 发送                               │
+│    └─ logger.log_step("send_message", "ok")                          │
+│                                                                     │
+│  返回 ActionResult(                                                 │
+│    success=True,                                                     │
+│    message="Sent to 张三",                                           │
+│    steps=[                                                           │
+│      StepRecord("ensure_ready", "ok", 1200, "state=MAIN"),           │
+│      StepRecord("search_contact", "ok", 3400, "method=green_icon"),  │
+│      StepRecord("send_message", "ok", 1500),                         │
+│    ]                                                                 │
+│  )                                                                   │
+└────────────────────────────────┬────────────────────────────────────┘
+                                 ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│  cli.py 输出                                                         │
+│                                                                     │
+│  [OK] send_text: Sent to 张三 (3 steps, 6.1s)                       │
+│  [LOG] logs/wechat_20260603_143052_abc123.log                       │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**关键时序点**：
+- 每次 `input.click()` 后自动 `sleep(post_click_delay)` —— 在适配器层面保证，操作代码不用写 sleep
+- `wait_for` 自带 timeout 和 poll_interval，是唯一需要"等待"的机制。操作函数中不需要手动 `time.sleep()`（除了 `post_paste_delay`，这是让微信渲染粘贴内容的必要延迟）
+- 每一步有 `StepRecord`，失败时自动截图
+
+---
+
+### 5. 扩展蓝图
+
+#### 5.1 加"发视频"功能
+
+**前提声明**：此节描述的是"通过附件菜单导航"的标准路径。如果微信支持在聊天输入框直接 Ctrl+V 粘贴视频文件（与发文件相同的简单路径），则改动量与 `send_file.py` 完全相同（~60 行操作 + CLI 命令）。以下按较复杂的菜单导航路径估计。
+
+**新增文件（4-5 个）：**
+| 文件 | 内容 | 行数 |
+|------|------|------|
+| `src/domain/operations/send_video.py` | `send_video()` 函数：搜索联系人 → 点击附件图标 → 选择"文件" → 粘贴文件路径 → 等待上传 → 点击发送 | ~80 |
+| `templates/{resolution}/attachment_icon.png` | "+"或回形针按钮截图 | — |
+| `templates/{resolution}/file_menu_item.png` | 附件菜单中"文件"选项截图（如菜单导航路径与发文件不同） | — |
+| `templates/{resolution}/send_button.png` | 发送确认按钮截图（仅当微信需要二次确认时） | — |
+
+**修改文件（2 个）：**
+| 文件 | 修改 |
+|------|------|
+| `src/domain/operations/__init__.py` | 添加 `from .send_video import send_video` |
+| `src/presentation/cli.py` | 添加 `send-video` 命令（~8 行） |
+
+**零改动的文件：** `interfaces.py`（5 个接口全覆盖），`vision.py`，`input.py`（`paste_file` 已存在），`window.py`，`config.py`，`bootstrap.py`。
+
+**与 send_file 的关系**：如果微信支持在聊天输入框中直接 Ctrl+V 粘贴视频（不需要附件菜单导航），则 `send_video` 退化为 `send_file` 的别名——只需在 CLI 中加一个命令，无需新操作文件。实际实现时先测试直接粘贴路径，若不支持再走菜单导航。
+
+---
+
+#### 5.2 加"朋友圈发帖"功能
+
+**新增文件（3 个）：**
+| 文件 | 内容 | 行数 |
+|------|------|------|
+| `src/domain/operations/post_moments.py` | `post_moments()` 函数：点击朋友圈标签 → 长按照相机 → 粘贴文字 → 粘贴图片（可选）→ 点击发表 | ~100 |
+| `templates/{resolution}/moments_tab.png` | 朋友圈标签截图 | — |
+| `templates/{resolution}/moments_post_button.png` | "发表"按钮截图 | — |
+
+**修改文件（2 个）：**
+| 文件 | 修改 |
+|------|------|
+| `src/domain/operations/__init__.py` | 注册 `post_moments` |
+| `src/presentation/cli.py` | 添加 `post-moments` 命令 |
+
+**零改动的文件：** 同上。朋友圈操作的底层原语（点击、粘贴、等待模板出现、热键）已全部由现有接口覆盖。
+
+---
+
+#### 5.3 加"读取未读消息"功能（需要新底层能力：OCR）
+
+**新增文件（2 个）：**
+| 文件 | 内容 | 行数 |
+|------|------|------|
+| `src/domain/interfaces.py`（新增接口） | `class ITextRecognizer(Protocol): recognize(region) → list[str]` | ~8 |
+| `src/infrastructure/ocr.py` | `PaddleOCRAdapter` 实现 `ITextRecognizer` | ~150 |
+
+**修改文件（3 个）：**
+| 文件 | 修改 |
+|------|------|
+| `src/bootstrap.py` | 新增 `create_ocr(config)` 工厂函数（~6 行） |
+| `src/domain/operations/__init__.py` | 注册 `read_unread` |
+| `src/domain/operations/read_messages.py`（新增） | `read_unread()` 函数 |
+
+**这是"新底层能力"的标准扩展模式**：加接口 → 加适配器 → bootstrap 装配 → 操作使用。现有代码不受影响——开闭原则。
+
+---
+
+### 6. 配置系统设计
+
+#### 6.1 内部 Schema（`config/schema.json`）
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["wechat", "vision", "timing", "display", "chat_input"],
+  "properties": {
+    "wechat": {
+      "type": "object",
+      "required": ["window_titles", "process_names", "launch_command"],
+      "properties": {
+        "window_titles": {
+          "type": "array", "minItems": 1,
+          "items": {"type": "string"},
+          "description": "微信窗口标题（中文/英文/国际版），按序尝试匹配",
+          "default": ["微信", "WeChat", "Weixin"]
+        },
+        "process_names": {
+          "type": "array", "minItems": 1,
+          "items": {"type": "string"},
+          "default": ["Weixin.exe", "WeChat.exe"]
+        },
+        "launch_command": {
+          "type": "string",
+          "default": "weixin"
+        }
+      }
+    },
+    "vision": {
+      "type": "object",
+      "properties": {
+        "template_default_threshold": {
+          "type": "number", "minimum": 0.0, "maximum": 1.0,
+          "default": 0.70,
+          "description": "模板匹配默认阈值"
+        },
+        "template_fallback_threshold": {
+          "type": "number", "minimum": 0.0, "maximum": 1.0,
+          "default": 0.55,
+          "description": "scale fallback 时使用的更低阈值"
+        },
+        "template_thresholds": {
+          "type": "object",
+          "description": "按模板名覆盖的阈值",
+          "additionalProperties": {
+            "type": "number", "minimum": 0.0, "maximum": 1.0
+          },
+          "default": {
+            "search_box": 0.65,
+            "chat_opened": 0.70
+          }
+        },
+        "hsv_green_contact": {
+          "type": "object",
+          "properties": {
+            "lower": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+            "upper": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+            "min_area": {"type": "integer", "default": 1000},
+            "max_area": {"type": "integer", "default": 12000},
+            "min_aspect": {"type": "number", "default": 0.7},
+            "max_aspect": {"type": "number", "default": 1.4}
+          },
+          "default": {
+            "lower": [40, 100, 100],
+            "upper": [85, 255, 255],
+            "min_area": 1000, "max_area": 12000,
+            "min_aspect": 0.7, "max_aspect": 1.4
+          }
+        },
+        "hsv_login_button": {
+          "type": "object",
+          "properties": {
+            "lower": {"type": "array", "minItems": 3, "maxItems": 3},
+            "upper": {"type": "array", "minItems": 3, "maxItems": 3},
+            "min_area": {"type": "integer", "default": 2000},
+            "max_area": {"type": "integer", "default": 30000},
+            "min_aspect": {"type": "number", "default": 1.8},
+            "max_aspect": {"type": "number", "default": 8.0}
+          },
+          "default": {
+            "lower": [30, 80, 80],
+            "upper": [90, 255, 255],
+            "min_area": 2000, "max_area": 30000,
+            "min_aspect": 1.8, "max_aspect": 8.0
+          }
+        }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "properties": {
+        "default_timeout": {"type": "number", "minimum": 1.0, "default": 10.0},
+        "poll_interval": {"type": "number", "minimum": 0.05, "default": 0.2},
+        "click_speed": {
+          "type": "string",
+          "enum": ["slow", "normal", "fast"],
+          "default": "normal",
+          "description": "面向用户的点击速度。内部映射: slow→1.0s, normal→0.5s, fast→0.2s"
+        },
+        "post_paste_delay": {"type": "number", "default": 1.0},
+        "launch_wait":     {"type": "number", "default": 6.0}
+      }
+    },
+    "display": {
+      "type": "object",
+      "required": ["reference_resolution"],
+      "properties": {
+        "reference_resolution": {
+          "type": "object",
+          "required": ["width", "height"],
+          "properties": {
+            "width":  {"type": "integer", "minimum": 640},
+            "height": {"type": "integer", "minimum": 480}
+          }
+        },
+        "dpi_scale": {"type": "number", "minimum": 0.25, "default": 1.0}
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "properties": {
+        "max_retries": {"type": "integer", "minimum": 0, "maximum": 10, "default": 3},
+        "backoff_base": {"type": "number", "minimum": 1.0, "default": 1.5},
+        "auto_close_popups": {"type": "boolean", "default": true},
+        "restart_on_hang": {"type": "boolean", "default": false}
+      }
+    },
+    "chat_input": {
+      "type": "object",
+      "properties": {
+        "click_y_ratio": {
+          "type": "number", "minimum": 0.5, "maximum": 1.0,
+          "default": 0.9,
+          "description": "消息输入区域点击的 y 坐标占窗口高度的比例。不同微信版本的输入框位置不同，可在 profile 中调整。替代原来的硬编码 0.9"
+        }
+      }
+    },
+    "ime": {
+      "type": "object",
+      "properties": {
+        "toggle_method": {
+          "type": "string",
+          "enum": ["shift", "ctrl_space", "none"],
+          "default": "shift",
+          "description": "尝试关闭输入法的方式。注意：任何方式都不保证100%可靠。"
+        }
+      }
+    },
+    "debug": {
+      "type": "object",
+      "properties": {
+        "save_screenshots": {"type": "boolean", "default": false},
+        "screenshot_dir": {"type": "string", "default": "./debug_screenshots"},
+        "log_level": {
+          "type": "string",
+          "enum": ["DEBUG", "INFO", "WARNING", "ERROR"],
+          "default": "INFO"
+        }
+      }
+    }
+  }
+}
+```
+
+#### 6.2 配置加载流程
+
+```
+启动
+  ├─ 1. 加载 config/defaults.yaml → 获取所有默认值
+  ├─ 2. 检测 active_profile（环境变量 WECHAT_PROFILE 或 files/active_profile.txt）
+  ├─ 3. 加载 config/profiles/{active}.json → deep merge 覆盖 defaults
+  ├─ 4. 解析环境变量 WECHAT_* → 覆盖对应配置项
+  ├─ 5. 解析 CLI --override key=value → 覆盖对应配置项
+  ├─ 6. 用 jsonschema 校验合并后的完整配置
+  │     ├─ 通过 → 返回 IConfigProvider 实例
+  │     └─ 失败 → 打印所有错误，退出
+  └─ 7. 内部翻译表：
+        click_speed "slow"   → post_click_delay = 1.0
+        click_speed "normal" → post_click_delay = 0.5
+        click_speed "fast"   → post_click_delay = 0.2
+```
+
+#### 6.3 示例 Profile（`config/profiles/dev-1089x764.json`）
+
+```json
+{
+  "wechat": {
+    "window_titles": ["微信"],
+    "process_names": ["Weixin.exe"]
+  },
+  "display": {
+    "reference_resolution": {"width": 1089, "height": 764},
+    "dpi_scale": 1.0
+  },
+  "vision": {
+    "template_default_threshold": 0.68,
+    "hsv_green_contact": {
+      "lower": [45, 110, 110],
+      "upper": [80, 250, 250]
+    }
+  },
+  "timing": {
+    "click_speed": "normal"
+  },
+  "ime": {
+    "toggle_method": "shift"
+  }
+}
+```
+
+用户只需要提供分辨率、微信窗口语言、DPI 缩放——这些由 GUI 向导（Phase 2）自动检测并填入。
+
+---
+
+### 7. 实施路线图
+
+#### Phase 1：核心库 + 发文字消息（预估 2 周）
+
+**目标**：在不同 PC 上通过 CLI 发文字消息，配置通过 profile 切换。
+
+**依赖链（→ 表示"必须先于"）**：
+```
+Task 1(目录结构) → Task 2(models) → Task 3(exceptions)
+    → Task 4(interfaces, 并行)
+    → Task 5(ILogger适配器, 并行) → 此后所有 Task 可用日志
+Task 4 → Task 6(ConfigProvider) → Task 7(WindowSystem) → Task 8(VisionSystem) → Task 9(InputSystem)
+Task 7+8+9 → Task 10(bootstrap)
+Task 6+10 → Task 11(operations) → Task 12(CLI) → Task 13(capture重构) → Task 14(现有CLI过渡)
+Task 11+12 → Task 15(单元测试)
+Task 15 → Task 16(集成测试) → Task 17(跨PC验证)
+```
+
+**具体任务（17 项）**：
+1. 建目录结构
+2. 实现 `models.py`（`ActionResult`, `WeChatState`, `DetectRegion`, `StepRecord`）
+3. 实现 `exceptions.py`
+4. 创建 5 个 Protocol 接口定义（`interfaces.py`：IVisionSystem, IInputSystem, IWindowSystem, IConfigProvider, ILogger）
+5. 实现 `StepLoggerAdapter`（`infrastructure/logging.py`）：薄封装现有 `StepLogger` 为 `ILogger` 接口。解决部署模式下日志路径问题（开发→`./logs/`，打包→`%LOCALAPPDATA%/WeChatAuto/logs/`）
+6. 实现 `ConfigProvider`：分层加载 + `jsonschema` 校验 + 翻译表（click_speed 等）
+7. 实现 `Win32WindowSystem`：窗口查找/三层聚焦/版本检测/进程管理（含注册表路径检测）
+8. 实现 `OpenCVVisionSystem`：截图、模板匹配、HSV 检测、`wait_for`、`wait_for_any`、`detect_state`、scale fallback、`template_exists`
+9. 实现 `PyAutoGUIInputSystem`：点击、热键、粘贴（文本+文件）、IME toggle、`click_chat_input_area`（用可配置的 y 比例，替代硬编码 0.9）
+10. 实现 `bootstrap.py`：工厂函数 + DPI awareness 设置 + 装配顺序保证
+11. 实现操作模块：`ensure_ready.py`、`search_contact.py`、`send_text.py`、`detect_state.py`
+12. 实现 `cli.py`（`send-text`、`detect-state`、`doctor` 命令）
+13. 重构 `capture_templates.py`：删除重复的窗口查找逻辑（104 行），改为调用 Win32WindowSystem 和 OpenCVVisionSystem 接口
+14. 现有 CLI 过渡：`send_message.py` 和 `send_wechat_file.py` 改为薄 wrapper，import 新 bootstrap 并委托。用户现有脚本不受影响
+15. 写单元测试（mock 全部接口验证操作编排逻辑）
+16. 写集成测试（用录制截图测试模板匹配准确率）
+17. 在至少 2 台不同分辨率的 PC 上用不同 profile 验证端到端
+
+**engine.py 逐步缩减策略**：
+- 在 extraction 过程中，新操作模块（`send_text.py` 等）与旧 `WeChatEngine` **并行共存**
+- 新 `cli.py` 使用新模块；旧 `send_message.py` 暂时继续使用 `WeChatEngine`
+- 提取顺序：先 extract 底层（Window → Vision → Input），每次提取后在新旧代码中同时验证
+- 最后一个 extract 的是高层编排（`send_message_full_flow`），此时旧引擎只剩薄壳
+- 所有操作提取完成后，`WeChatEngine` 标记为 deprecated，保留一个版本供向后兼容
+
+**Phase 1 通过门槛**：
+- 两台不同 PC 上成功发送文字消息
+- 配置切换只需改 profile 名，无需修改代码
+- 配置 schema 校验生效（故意写错 key 会得到清晰错误信息而非静默失败）
+- `capture_templates.py` 在新 PC 上可独立完成模板采集（不依赖 engine.py 的窗口查找）
+- 单元测试全部通过（`pytest tests/unit/`）
+- 旧 `send_message.py` 仍可正常运行（向后兼容）
+
+---
+
+#### Phase 2：GUI 配置向导 + 发文件（预估 2 周）
+
+**目标**：不懂代码的用户可以通过 GUI 完成配置，能用 CLI/快捷方式发文件。
+
+**具体任务**：
+1. 实现 `send_file.py`（编排：搜索联系人 → 粘贴文件 → 发送）
+2. CLI 加 `send-file` 命令
+3. 实现 `gui/wizard.py`（Tkinter，约 200 行）：
+   - 自动检测屏幕分辨率和 DPI 缩放
+   - 引导用户打开微信 → 自动截图 → 列出检测到的窗口
+   - 提问：窗口标题是中文还是英文？（单选按钮）
+   - 自动采集核心模板（search_box, chat_opened, green_contact_icon）
+   - 测试所有检测策略 → 显示结果（找到 X/3，置信度 Y）
+   - 生成 profile 并保存
+   - 提供"测试发送"按钮（发送消息到文件传输助手）
+4. 实现 `health_check.py`：运行诊断，逐模板报告置信度，低于阈值标红
+5. 实现 `templates/registry.json` 更新机制：模板采集时记录 WeChat 版本 + hash + 分辨率
+6. Windows 批处理文件包装（`send_message.bat`），双击可运行
+
+**Phase 2 通过门槛**：
+- 一个没有 Python 经验的用户能在 5 分钟内完成配置并成功发消息
+- 发文件功能在 2 台 PC 上验证通过
+- `wechat-doctor` 命令能报告每个模板的当前匹配置信度
+
+---
+
+#### Phase 3：扩展生态（第 2 个月起）
+
+**目标**：支持发视频、发语音、朋友圈发帖；社区可贡献新操作。
+
+**具体任务**：
+1. 实现 `send_video.py`、`send_voice.py`、`post_moments.py`
+2. 如果 10 个以上手写操作后出现明显代码重复 → 评估引入轻量操作组合器（仅 `sequence` + `condition`，不用 DAG 引擎）
+3. 实现简单插件发现机制：`plugins/` 目录扫描（1 个 `for file in os.listdir`，不用 `importlib.metadata` entry_points）
+4. 如果有明确的多设备远程触发需求 → 实现 FastAPI REST 端点（独立可选模块，不在核心路径上）
+
+**Phase 3 通过门槛**：
+- 第三方开发者写 1 个 Python 文件 + 采集模板即可添加新操作，无需修改核心代码
+- REST API（如实现）通过 token 认证，绑定 127.0.0.1
+
+---
+
+### 8. 风险清单和缓解措施
+
+| 风险 | 严重度 | 概率 | 缓解措施 | 残余风险 |
+|------|--------|------|----------|----------|
+| **微信 UI 更新改变布局** | CRITICAL | 高 | ① 启动时读 WeChat.exe 版本号记录日志 ② 模板 registry 关联版本 ③ 健康检查命令检测置信度漂移 ④ 多策略检测（HSV+模板，未来+OCR） ⑤ 失败时截图保留证据 ⑥ 坐标比例回退（窗口高度*0.1 等硬编码兜底） | 屏幕抓取本质脆弱，无法消除。缓解措施降低恢复成本（从"不知道为什么坏了"→"知道哪个模板坏了，点一下重新采集"） |
+| **微信后台静默更新** | CRITICAL | 中 | ① 每次操作前检测 WeChat 窗口标题/类名作为版本变化的代理信号 ② 健康检查命令（doctor）在首次启动时运行，检测所有模板置信度 ③ 模板 registry 关联 WeChat 版本，版本变化时自动标记模板为"过期" → 提示用户重新采集 | 微信可能在自动化脚本运行期间自动更新，导致操作中途失败。无法阻止，只能检测+通知 |
+| **CEF 渲染像素级差异** | HIGH | 高 | ① 多分辨率模板目录（按分辨率隔离）② scale fallback 缩放匹配 ③ 不同 PC 必须采集各自的精确分辨率模板——base 模板只作为 fallback ④ GUI 向导（Phase 2）简化模板采集流程 | WeChat 使用 CEF（Chromium Embedded Framework）渲染 UI。不同 Windows 版本的 ClearType 设置、CEF 版本、GPU 渲染差异导致同一模板在不同机器上像素级不匹配。base 模板跨 PC 共享可能不工作 |
+| **IME 导致文字输入错误** | HIGH | 高 | ① 配置化 IME toggle 方法（shift/ctrl_space/none）② 永远优先粘贴而非输入 ③ 文档明确标注此限制 ④ 发消息后建议用户目视确认 | 用户 IME 行为千奇百怪，无通用解法。FAQ 重点条目 |
+| **bring_to_front 实现不完整** | HIGH | 中 | ① `IWindowSystem.bring_to_front` 的 docstring 明确要求三层策略实现（ASFW → AttachThreadInput → BringWindowToTop）② Code Review 专门检查此项 ③ 集成测试验证窗口聚焦后截图内容包含微信 UI | 实现者可能只调用 `SetForegroundWindow`（30%+ 场景失效）。文档约束 + Review 降低但不能消除 |
+| **剪贴板被其他程序锁定** | HIGH | 中 | ① 现有重试+退避逻辑（`_open_clipboard_with_retry`）② 超过阈值后断路器熔断 ③ 熔断后回退到逐字输入模式 | 熔断时操作变慢（输入代替粘贴），但功能不中断 |
+| **模态弹窗阻塞操作流** | MEDIUM | 中 | ① `detect_state()` 扩展弹窗检测（版本更新、安全提示）② `ensure_ready()` 前置 Esc 关闭 ③ 操作失败时截图保留弹窗证据 ④ 未来可加弹窗模板自动关闭 | 微信可能弹出新类型弹窗，首次遇到仍会阻塞。需用户手动关闭后重试 |
+| **全屏应用阻止前台激活** | MEDIUM | 中 | ① bootstrap 中调用 `SetProcessDpiAwareness(2)` ② 前台激活失败时检测是否有全屏窗口 → 日志 WARN ③ 文档中建议用户运行自动化时关闭全屏应用 | HANDOFF #3 明确建议。检测可以做到，但无法强制关闭全屏应用 |
+| **DPI 缩放跨设备不匹配** | MEDIUM | 中 | ① 配置文件记录 `reference_resolution` 和 `dpi_scale` ② 模板按分辨率分目录 ③ GUI 向导自动检测并生成 ④ scale fallback（模板等比缩放后重新匹配）⑤ bootstrap 启动时调用 SetProcessDpiAwareness（消除 Windows 坐标虚拟化） | Win10 和 Win11 的 DPI 虚拟化行为不同，需要实测验证 |
+| **detect_state 搜索框假阳性短路** | MEDIUM | 中 | ① `detect_state()` 中 `chat_opened` 先于 `search_box` 判断（现有行为保留）② `chat_opened` 模板必须精心采集以避免与搜索框混淆 ③ `unknown` 状态时尝试恢复而非直接失败 | HANDOFF #5：微信聊天窗口中也显示搜索框，所以 chat_opened 必须优先判断——这是有意的不是 bug。评论已加入代码注释 |
+| **错误点击导致发错人** | MEDIUM | 低 | ① HSV 绿标检测使用多条件过滤（面积+宽高比+位置）② 置信度低于阈值时降级为 DOWN+Enter 选择 ③ 输出日志记录每次点击的坐标和匹配方法 ④ 建议用户配置 `confirm_before_send: true` | 多策略降低但无法消除。用户需自行目视确认 |
+| **杀毒软件误报键盘模拟** | LOW | 中 | ① 文档明确说明 pyautogui 被某些杀软标记为可疑行为 ② 建议用户将脚本目录加入杀软白名单 ③ 如打包为 .exe，对 exe 签名以减少误报 | 不在代码控制范围内 |
+| **操作频率触发反机器人机制** | LOW | 低 | ① `click_speed` 和 `post_click_delay` 可配置上限 ② 操作间默认延迟 ≥ 0.2s（不可设为 0）③ 文档警告过于频繁使用可能导致账号风险 | 微信风控策略不透明，阈值未知。保守默认值降低但无法消除风险 |
+| **过度抽象导致代码不可读** | LOW | 中 | ① 接口数控制在 5 个（方案 B 审查的建议改为 4，审查后确认 logger 必须独立为一个接口，最终 5 个）② 操作函数用纯函数而非 UseCase 类 ③ 每个操作的代码量目标 <80 行 ④ 新接口只在"需要独立替换"时创建 | 定期审视接口数量。绝对上限：7 个接口 |
+
+---
+
+### 9. HANDOFF.md 已知问题覆盖表
+
+| HANDOFF # | 问题 | 架构覆盖 | 说明 |
+|:--|:--|:--|:--|
+| 1 | `_click_chat_input_area` 硬编码 0.9 | ✅ 已覆盖 | `IInputSystem.click_chat_input_area` 从配置读取 y 比例；config schema 新增 `chat_input.click_y_ratio` |
+| 2 | 微信 UI 更新 | ✅ 已覆盖 | 风险 #1，6 项缓解措施 + 模板 registry 版本关联 |
+| 3 | 全屏应用阻止前台激活 | ✅ 已覆盖 | 风险 #8，DPI awareness + 全屏检测 + 日志警告 |
+| 4 | 中文输入法未禁用 | ✅ 已覆盖 | 风险 #4，可配置 IME toggle |
+| 5 | detect_state 搜索框检测被 chat_opened 短路 | ✅ 已覆盖 | 风险 #10：确认这是有意设计，加入代码注释 |
+| 6 | 绿色按钮在非登录场景假阳性 | ✅ 已覆盖 | config schema 中 `hsv_login_button` 约束独立于 `hsv_green_contact`；按场景分阈值 |
+
+**HANDOFF "Nice-to-Have" 建议覆盖：**
+
+| 建议 | 覆盖 |
+|:--|:--|
+| 4. 绿色图标检测阈值可配置化 | ✅ `hsv_green_contact` 节已包含完整的面积/宽高比/y 阈值（见 config schema） |
+| 5. SetProcessDPIAware() | ✅ `bootstrap.enable_dpi_awareness()` 在启动时调用 |
+| 6. 点击输入区域更智能 | ✅ `click_chat_input_area` 使用 `chat_input.click_y_ratio` 配置项，替代硬编码 0.9
+
+---
+
+**总结**：这个统一设计吸收了方案 B 的整洁分层和配置系统，方案 C 的 Sensor/Effector 分离和多策略回退，方案 A 的渐进务实哲学。核心原则：5 个接口作为测试和替换的缝合线，Python 函数编排而不用 YAML DSL，CLI 优先而 GUI 后续叠加，Profile 系统解决跨 PC 兼容性，模板版本追踪应对微信 UI 变更这个根本性风险，DPI awareness 解决坐标错位，CEF 渲染差异通过多分辨率模板缓解。
