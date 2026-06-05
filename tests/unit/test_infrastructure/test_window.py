@@ -33,6 +33,8 @@ class TestWin32WindowSystem:
         ws = Win32WindowSystem(mock_config)
         assert ws.is_wechat_running() is False
 
-    def test_get_wechat_version_no_config(self, mock_config):
+    @patch("src.infrastructure.window.win32gui.EnumWindows")
+    def test_get_wechat_version_no_config(self, mock_enum, mock_config):
+        mock_enum.return_value = None  # No windows enumerated
         ws = Win32WindowSystem(mock_config)
         assert ws.get_wechat_version() is None
