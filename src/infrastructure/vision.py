@@ -112,10 +112,10 @@ class OpenCVVisionSystem:
             import pyautogui
             template_path = self._templates_dir / self._get_resolution_key() / f"{name}.png" if self._get_resolution_key() else None
             if template_path and template_path.exists():
-                loc = pyautogui.locateOnScreen(str(template_path), confidence=0.6)
+                loc = pyautogui.locateOnScreen(str(template_path), confidence=0.35)
             else:
                 base_path = self._base_templates_dir / f"{name}.png"
-                loc = pyautogui.locateOnScreen(str(base_path), confidence=0.6) if base_path.exists() else None
+                loc = pyautogui.locateOnScreen(str(base_path), confidence=0.35) if base_path.exists() else None
 
             if loc is not None:
                 cx = loc.left + loc.width // 2
