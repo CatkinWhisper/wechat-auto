@@ -24,19 +24,21 @@ def ensure_ready(
             return False
         logger.log_step("ensure_ready", "OK", "WeChat launched")
 
-    # 2. 查找窗口。存在但不可见（IsWindowVisible=0）视为未找到
+    # 2. 查找窗口。隐藏窗口先尝试显示，无效才重新启动
     hwnd = window.find_wechat_window()
-    need_relaunch = hwnd is None
     if hwnd is not None and not window.is_window_visible(hwnd):
-        logger.log_step("ensure_ready", "WARN", "window exists but not visible, re-launching...")
-        need_relaunch = True
+        logger.log_step("ensure_ready", "WARN", "window exists but hidden, trying to show...")
+        window.bring_to_front(hwnd)  # 现在 bring_to_front 会处理隐藏窗口（SW_SHOW）
+        time.sleep(0.5)
+        if not window.is_window_visible(hwnd):
+            logger.log_step("ensure_ready", "WARN", "show failed, re-launching...")
+            hwnd = None  # 触发下面的重试
 
-    if need_relaunch:
+    if hwnd is None:
         launched, launch_error = window.launch_wechat()
         if not launched:
             logger.log_step("ensure_ready", "FAIL", f"window not found and re-launch failed: {launch_error}")
             return False
-        # 重新查找窗口
         hwnd = window.find_wechat_window()
         if hwnd is None:
             logger.log_step("ensure_ready", "FAIL", "WeChat window still not found after re-launch")

@@ -98,6 +98,10 @@ class Win32WindowSystem:
     def bring_to_front(self, hwnd: int) -> bool:
         """三层策略前台激活（必须全部实现）。"""
         try:
+            # 窗口不可见时先显示（包括隐藏到托盘的情况）
+            if not win32gui.IsWindowVisible(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+                time.sleep(0.1)
             # 恢复最小化
             if win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
