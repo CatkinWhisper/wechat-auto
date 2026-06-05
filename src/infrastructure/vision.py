@@ -292,15 +292,24 @@ class OpenCVVisionSystem:
     def detect_state(self) -> "WeChatState":
         from src.domain.models import WeChatState
 
-        # chat_opened 优先于 search_box 判断（微信聊天窗口中也显示搜索框，
-        # 但 chat_opened 是唯一的聊天窗口标识符。这是有意设计，不是 bug）
+        # 同时检测两个模板，用置信度高的那个判定状态
+        # 设计理由：两个模板在微信不同版本/状态下的匹配质量不稳定，
+        # 用置信度比较比固定优先级更可靠
+        search_pos, search_conf = self.find_template("search_box")
         chat_pos, chat_conf = self.find_template("chat_opened")
-        if chat_pos is not None:
-            return WeChatState.CHAT
 
-        search_pos, _ = self.find_template("search_box")
+        if search_pos is not None and chat_pos is not None:
+            # 两个都匹配到了，用置信度高的
+            if search_conf >= chat_conf:
+                return WeChatState.MAIN
+            else:
+                return WeChatState.CHAT
+
         if search_pos is not None:
             return WeChatState.MAIN
+
+        if chat_pos is not None:
+            return WeChatState.CHAT
 
         regions = self.find_login_button()
         if regions:

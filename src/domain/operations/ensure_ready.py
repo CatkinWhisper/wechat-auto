@@ -42,15 +42,9 @@ def ensure_ready(
             return True
 
         if state == WeChatState.CHAT:
-            # 方法1：Esc 键退出聊天返回主界面（微信标准行为）
+            # Esc 键退出聊天返回主界面（微信标准行为）
             input_sys.press_key("esc")
             time.sleep(0.5)
-            # 方法2：如果 Esc 不行，尝试点击搜索框
-            # （搜索框在聚焦/非聚焦时外观不同，模板可能匹配失败，所以作为备用）
-            search_pos, conf = vision.find_template("search_box", threshold=0.55)
-            if search_pos is not None:
-                input_sys.click(*search_pos)
-                time.sleep(0.3)
             logger.log_step("ensure_ready", "INFO", "pressed Esc to return from chat")
             continue
 
