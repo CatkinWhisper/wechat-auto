@@ -42,10 +42,23 @@ def ensure_ready(
             return True
 
         if state == WeChatState.CHAT:
-            # Esc 键退出聊天返回主界面（微信标准行为）
+            # 从聊天界面返回主界面：点击窗口左上角返回按钮
+            # 注意：不能用 Esc！Esc 在某些微信版本会关闭窗口
+            hwnd = window.find_wechat_window()
+            if hwnd:
+                rect = window.get_window_rect(hwnd)
+                if rect:
+                    # 返回按钮在窗口左上角约 (65, 30) 像素位置
+                    back_x = rect[0] + 65
+                    back_y = rect[1] + 30
+                    input_sys.click(back_x, back_y)
+                    time.sleep(0.5)
+                    logger.log_step("ensure_ready", "INFO", "clicked back button to return from chat")
+                    continue
+            # 如果找不到窗口，回退到按 Esc（尽管可能关窗口）
             input_sys.press_key("esc")
             time.sleep(0.5)
-            logger.log_step("ensure_ready", "INFO", "pressed Esc to return from chat")
+            logger.log_step("ensure_ready", "WARN", "Esc fallback (window rect unavailable)")
             continue
 
         if state == WeChatState.LOGIN:
