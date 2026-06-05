@@ -80,3 +80,11 @@
 - **问题**: `test_get_wechat_version_no_config` 在微信运行时失败（因为没有 mock find_wechat_window）
 - **修复**: 添加 `@patch("src.infrastructure.window.win32gui.EnumWindows")`
 - **教训**: 单元测试必须完全隔离外部依赖，不能假设外部状态
+
+## 10. bring_to_front 静默失败导致数据泄露
+
+- **日期**: 2026-06-05
+- **问题**: 微信窗口被其他窗口遮挡或最小化时，`bring_to_front` 可能静默失败。程序以为成功了，但所有点击和粘贴都落在前台应用上（如 IDE），消息被粘贴到项目文件中
+- **症状**: 日志显示一切成功，但消息实际没发送，且在 Cursor 里创建了 Untitled 文件包含"文件传输助手"
+- **修复**: 在 `bring_to_front` 后强制检查 `GetForegroundWindow()` 是否真的切换到微信；操作前再加二次确认
+- **教训**: Windows 窗口管理不可靠，任何前台操作后必须验证结果
