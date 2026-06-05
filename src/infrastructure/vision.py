@@ -103,7 +103,32 @@ class OpenCVVisionSystem:
         base_t = self._load_template(name)
         if base_t is None:
             return None, 0.0
-        return self._scale_fallback_match(name, screen, threshold, rect, base_t)
+        scale_result = self._scale_fallback_match(name, screen, threshold, rect, base_t)
+        if scale_result[0] is not None:
+            return scale_result
+
+        # PyAutoGUI fallback (third layer)
+        try:
+            import pyautogui
+            template_path = self._templates_dir / self._get_resolution_key() / f"{name}.png" if self._get_resolution_key() else None
+            if template_path and template_path.exists():
+                loc = pyautogui.locateOnScreen(str(template_path), confidence=0.6)
+            else:
+                base_path = self._base_templates_dir / f"{name}.png"
+                loc = pyautogui.locateOnScreen(str(base_path), confidence=0.6) if base_path.exists() else None
+
+            if loc is not None:
+                cx = loc.left + loc.width // 2
+                cy = loc.top + loc.height // 2
+                self._logger.log_step(
+                    "find_template", "DBUG",
+                    f"{name} found via pyautogui at ({cx},{cy})"
+                )
+                return (cx, cy), 0.85  # pyautogui confidence is different scale, use high value
+        except Exception:
+            pass
+
+        return None, 0.0
 
     def _scale_fallback_match(
         self, name: str, screen: np.ndarray, threshold: float,
