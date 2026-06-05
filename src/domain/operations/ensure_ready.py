@@ -24,12 +24,24 @@ def ensure_ready(
             return False
         logger.log_step("ensure_ready", "OK", "WeChat launched")
 
-    # 2. 查找并聚焦窗口
+    # 2. 查找窗口。进程在运行但窗口不可见时（如最小化到托盘），尝试重新启动
     hwnd = window.find_wechat_window()
     if hwnd is None:
-        logger.log_step("ensure_ready", "FAIL", "WeChat window not found")
+        logger.log_step("ensure_ready", "WARN", "process running but window not visible, re-launching...")
+        launched, launch_error = window.launch_wechat()
+        if not launched:
+            logger.log_step("ensure_ready", "FAIL", f"window not found and re-launch failed: {launch_error}")
+            return False
+        # 重新查找窗口
+        hwnd = window.find_wechat_window()
+        if hwnd is None:
+            logger.log_step("ensure_ready", "FAIL", "WeChat window still not found after re-launch")
+            return False
+
+    # 3. 聚焦窗口（三层策略：恢复最小化 → 前台激活 → BringWindowToTop）
+    if not window.bring_to_front(hwnd):
+        logger.log_step("ensure_ready", "FAIL", "cannot activate WeChat window")
         return False
-    window.bring_to_front(hwnd)
     time.sleep(0.3)
 
     # 3. 状态检测与恢复（最多 3 次循环）
