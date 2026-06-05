@@ -75,6 +75,17 @@ class Win32WindowSystem:
         except Exception:
             return None
 
+    def is_foreground(self) -> bool:
+        """检查微信窗口是否在前台。"""
+        hwnd = self.find_wechat_window()
+        if hwnd is None:
+            return False
+        try:
+            foreground = win32gui.GetForegroundWindow()
+            return foreground == hwnd
+        except Exception:
+            return False
+
     # === Effector 操作 ===
 
     def bring_to_front(self, hwnd: int) -> bool:

@@ -44,6 +44,17 @@ def send_text(
             return ActionResult(success=False, message="WeChat window not found", steps=steps, error_code="E_WINDOW_LOST")
         input_sys.click_chat_input_area(rect)
 
+        # 最终确认微信在前台（防止中间窗口被切换）
+        if not window.is_foreground():
+            hwnd = window.find_wechat_window()
+            if hwnd:
+                window.bring_to_front(hwnd)
+                time.sleep(0.3)
+            if not window.is_foreground():
+                logger.log_step("send_text", "FAIL", "WeChat window lost focus before sending")
+                steps.append(StepRecord(name="send_message", status="fail", duration_ms=(time.monotonic()-t3)*1000))
+                return ActionResult(success=False, message="WeChat window lost focus", steps=steps, error_code="E_WINDOW_LOST")
+
         toggle_method = config.get("ime", "toggle_method")
         if toggle_method == "shift":
             input_sys.press_key("shift")

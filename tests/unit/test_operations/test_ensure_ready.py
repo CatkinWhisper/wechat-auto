@@ -15,6 +15,7 @@ def mock_deps():
 
     window.is_wechat_running.return_value = True
     window.find_wechat_window.return_value = 0x12345
+    window.is_foreground.return_value = True
     vision.detect_state.return_value = WeChatState.MAIN
 
     config.get.side_effect = lambda *keys: {

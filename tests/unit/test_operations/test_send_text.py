@@ -22,6 +22,7 @@ def mock_deps():
     window.find_wechat_window.return_value = 0x12345
     window.get_window_rect.return_value = (100, 100, 800, 600)
     window.is_wechat_running.return_value = True
+    window.is_foreground.return_value = True
 
     config.get.side_effect = lambda *keys: {
         ("recovery", "max_retries"): 3,

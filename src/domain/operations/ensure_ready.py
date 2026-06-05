@@ -44,6 +44,16 @@ def ensure_ready(
         return False
     time.sleep(0.3)
 
+    # 验证窗口确实在前台（bring_to_front 可能静默失败）
+    if not window.is_foreground():
+        logger.log_step("ensure_ready", "WARN", "window not in foreground, retrying bring_to_front...")
+        # 二次尝试
+        window.bring_to_front(hwnd)
+        time.sleep(0.5)
+        if not window.is_foreground():
+            logger.log_step("ensure_ready", "FAIL", "WeChat window cannot be brought to foreground")
+            return False
+
     # 3. 状态检测与恢复（最多 3 次循环）
     for attempt in range(config.get("recovery", "max_retries")):
         state = detect_wechat_state(vision, window, logger)
