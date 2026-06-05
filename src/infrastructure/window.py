@@ -59,6 +59,13 @@ class Win32WindowSystem:
                 continue
         return False
 
+    def is_window_visible(self, hwnd: int) -> bool:
+        """检查指定窗口是否可见（未被隐藏或最小化到托盘）。"""
+        try:
+            return bool(win32gui.IsWindowVisible(hwnd))
+        except Exception:
+            return False
+
     def get_wechat_version(self) -> str | None:
         hwnd = self.find_wechat_window()
         if hwnd is None:

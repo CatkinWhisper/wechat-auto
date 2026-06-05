@@ -24,17 +24,12 @@ def ensure_ready(
             return False
         logger.log_step("ensure_ready", "OK", "WeChat launched")
 
-    # 2. 查找窗口。存在但不可见的窗口（IsWindowVisible=0）视为未找到
+    # 2. 查找窗口。存在但不可见（IsWindowVisible=0）视为未找到
     hwnd = window.find_wechat_window()
     need_relaunch = hwnd is None
-    if hwnd is not None:
-        import win32gui
-        try:
-            if not win32gui.IsWindowVisible(hwnd):
-                logger.log_step("ensure_ready", "WARN", "window exists but not visible, re-launching...")
-                need_relaunch = True
-        except Exception:
-            pass
+    if hwnd is not None and not window.is_window_visible(hwnd):
+        logger.log_step("ensure_ready", "WARN", "window exists but not visible, re-launching...")
+        need_relaunch = True
 
     if need_relaunch:
         launched, launch_error = window.launch_wechat()
